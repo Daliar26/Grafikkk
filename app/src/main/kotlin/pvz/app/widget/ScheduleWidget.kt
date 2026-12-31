@@ -1,6 +1,7 @@
 package pvz.app.widget
 
 import android.content.Context
+import android.content.Intent
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.DpSize
@@ -9,12 +10,14 @@ import androidx.compose.ui.unit.sp
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
 import androidx.glance.GlanceTheme
+import androidx.glance.LocalContext
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.action.actionStartActivity
 import androidx.glance.appwidget.lazy.LazyColumn
+import androidx.glance.appwidget.provideContent
 import androidx.glance.appwidget.lazy.items
 import androidx.glance.background
 import androidx.glance.layout.Column
@@ -26,7 +29,7 @@ import androidx.glance.layout.padding
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
-import androidx.glance.unit.ColorProvider
+import androidx.glance.color.ColorProvider
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -92,9 +95,9 @@ private fun WidgetBody(title: String, rows: List<WidgetRow>) {
     Column(
         modifier = GlanceModifier
             .fillMaxSize()
-            .background(day = Color.White, night = Color(0xFF111827))
+            .background(ColorProvider(day = Color.White, night = Color(0xFF111827)))
             .padding(10.dp)
-            .clickable(actionStartActivity<MainActivity>())
+            .clickable(actionStartActivity(Intent(LocalContext.current, MainActivity::class.java)))
     ) {
         Text(
             text = title,
@@ -118,7 +121,7 @@ private fun RowItem(row: WidgetRow) {
         modifier = GlanceModifier
             .fillMaxWidth()
             .padding(vertical = 2.dp)
-            .background(day = day, night = night)
+            .background(ColorProvider(day = day, night = night))
             .padding(6.dp)
     ) {
         Text(

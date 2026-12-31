@@ -2,9 +2,9 @@ package pvz.app.data
 
 import android.content.Context
 import androidx.datastore.preferences.core.edit
-import androidx.glance.appwidget.updateAll
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import androidx.glance.appwidget.updateAll
 import java.security.SecureRandom
 import java.time.LocalDate
 import javax.crypto.SecretKeyFactory
@@ -45,18 +45,31 @@ class ScheduleRepository(
         p[KEY_EMP]?.let { name -> Employee.entries.firstOrNull { it.name == name } }
     }
 
-    /** "beb", "azi", "all" или null, если объект ещё не выбран. */
+    /** id объекта, "all" или null, если объект ещё не выбран. */
     val selectedObject: Flow<String?> = store.data.map { p -> p[KEY_OBJ] }
 
     val overrides: Flow<List<OverrideEntity>> = dao.overrides()
+
+    /** Базовые объекты плюс добавленные администратором. */
+    val catalog: Flow<List<ObjectId>> = dao.objects().map { rows ->
+        ObjectId.BASE + rows.map { ObjectId(it.id, it.title) }
+    }
 
     val myNotes: Flow<List<NoteEntity>> = selectedEmployee.flatMapLatest { e ->
         if (e == null) flowOf<List<NoteEntity>>(emptyList()) else dao.notes(e.name)
     }
 
     /** Исключения из кода, перекрытые записями из БД, плюс записи из БД. */
-    fun buildSchedule(rows: List<OverrideEntity>): Schedule {
-        val dbShifts = rows.map { it.toShift() }
+    fun buildSchedule(rows: List<OverrideEntity>, catalog: List<ObjectId>): Schedule {
+        val byId = catalog.associateBy { it.id }
+        val dbShifts = rows.map { r ->
+            Shift(
+                date = LocalDate.parse(r.date),
+                objectId = byId[r.objectId] ?: ObjectId(r.objectId, r.objectId),
+                employee = Employee.valueOf(r.employee),
+                note = r.note
+            )
+        }
         val dbKeys = dbShifts.map { it.date to it.objectId }.toSet()
         val codeShifts = Schedule.DEFAULT_SHIFTS.filter { (it.date to it.objectId) !in dbKeys }
         return Schedule(codeShifts + dbShifts)
@@ -81,7 +94,7 @@ class ScheduleRepository(
         val stored = store.data.first()[KEY_PIN] ?: return false
         val parts = stored.split(":")
         if (parts.size != 2) return false
-        val ok = pinHash(pin, parts[0].hexToBytes()) == parts[1]
+        val ok = runCatching { pinHash(pin, parts[0].hexToBytes()) == parts[1] }.getOrDefault(false)
         if (ok) adminState.value = true
         return ok
     }
@@ -93,13 +106,20 @@ class ScheduleRepository(
         store.edit { p -> p.set(KEY_PIN, stored) }
     }
 
+    /** Добавляет объект и возвращает его id. */
+    suspend fun addObject(title: String): String {
+        val id = "o" + System.currentTimeMillis()
+        dao.upsertObject(ObjectEntity(id, title.trim()))
+        return id
+    }
+
     suspend fun setOverride(date: LocalDate, obj: ObjectId, employee: Employee) {
-        dao.upsertOverride(OverrideEntity(date.toString(), obj.name, employee.name, null))
+        dao.upsertOverride(OverrideEntity(date.toString(), obj.id, employee.name, null))
         refreshWidget()
     }
 
     suspend fun resetOverride(date: LocalDate, obj: ObjectId) {
-        dao.deleteOverride(date.toString(), obj.name)
+        dao.deleteOverride(date.toString(), obj.id)
         refreshWidget()
     }
 
@@ -112,13 +132,6 @@ class ScheduleRepository(
     }
 
     private suspend fun refreshWidget() = ScheduleWidget().updateAll(context)
-
-    private fun OverrideEntity.toShift() = Shift(
-        date = LocalDate.parse(date),
-        objectId = ObjectId.valueOf(objectId),
-        employee = Employee.valueOf(employee),
-        note = note
-    )
 }
 
 private fun pinHash(pin: String, salt: ByteArray): String {

@@ -2,9 +2,17 @@ package pvz.schedule
 
 import java.time.LocalDate
 
-enum class ObjectId(val title: String) {
-    BEBELYA("Бебеля 136"),
-    AZINA("Азина 55")
+/** Объект (ПВЗ). Равенство по id. BEBELYA и AZINA имеют базовые правила, остальные — только исключения. */
+class ObjectId(val id: String, val title: String) {
+    override fun equals(other: Any?): Boolean = other is ObjectId && other.id == id
+    override fun hashCode(): Int = id.hashCode()
+    override fun toString(): String = title
+
+    companion object {
+        val BEBELYA = ObjectId("beb", "Бебеля 136")
+        val AZINA = ObjectId("azi", "Азина 55")
+        val BASE: List<ObjectId> = listOf(BEBELYA, AZINA)
+    }
 }
 
 enum class Employee(val title: String) {

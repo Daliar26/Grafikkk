@@ -59,7 +59,7 @@ class ScheduleWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val repo = (context.applicationContext as App).repo
         val me = repo.selectedEmployee.first()
-        val schedule = repo.buildSchedule(repo.overrides.first())
+        val schedule = repo.buildSchedule(repo.overrides.first(), repo.catalog.first())
         val notes = if (me == null) emptyMap() else repo.notesOnce(me).associate { it.date to it.text }
         val rows = if (me == null) emptyList() else
             upcomingFor(schedule, me, LocalDate.now(), HORIZON_DAYS).map { day ->

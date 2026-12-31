@@ -3,6 +3,7 @@ package pvz.app.ui
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -16,13 +17,18 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -30,8 +36,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -39,10 +47,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.time.LocalDate
 import java.time.YearMonth
@@ -54,6 +64,7 @@ import pvz.app.data.ScheduleRepository
 import pvz.schedule.Employee
 import pvz.schedule.ObjectId
 import pvz.schedule.PUBLIC_DAYS_OFF
+import pvz.schedule.Schedule
 import pvz.schedule.Shift
 
 class MainActivity : ComponentActivity() {
@@ -78,52 +89,173 @@ private val MONTHS: List<YearMonth> = listOf(
 
 private val DATE_FMT = DateTimeFormatter.ofPattern("d MMMM, EEEE", Locale.forLanguageTag("ru"))
 private val MONTH_FMT = DateTimeFormatter.ofPattern("LLLL yyyy", Locale.forLanguageTag("ru"))
+private val WEEK_HEAD = listOf("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
 
-private const val BEB = "beb"
-private const val AZI = "azi"
 private const val ALL = "all"
 
 private sealed interface Dlg {
     data class Note(val date: LocalDate) : Dlg
     data class Override(val date: LocalDate, val obj: ObjectId) : Dlg
+    data class AddShift(val date: LocalDate) : Dlg
+    data class Day(val date: LocalDate) : Dlg
     data object Pin : Dlg
+    data object AddObject : Dlg
 }
 
 private fun currentMonthIndex(): Int =
     MONTHS.indexOf(YearMonth.now()).let { if (it < 0) 1 else it }
 
+/** Короткое имя для сетки месяца: «Денис Ш» -> «Д.Ш». */
+private fun short(e: Employee): String {
+    val p = e.title.split(" ")
+    return if (p.size >= 2) "${p[0].first()}.${p[1]}" else e.title
+}
+
 @Composable
 private fun AppScreen(repo: ScheduleRepository) {
     val scope = rememberCoroutineScope()
     val overrides by repo.overrides.collectAsState(initial = emptyList())
+    val catalog by repo.catalog.collectAsState(initial = ObjectId.BASE)
     val myNotes by repo.myNotes.collectAsState(initial = emptyList())
     val me by repo.selectedEmployee.collectAsState(initial = null)
     val objKey by repo.selectedObject.collectAsState(initial = null)
     val isAdmin by repo.isAdmin.collectAsState()
 
-    if (objKey == null) {
-        ObjectChooser { key -> scope.launch { repo.setObject(key) } }
-        return
-    }
-
-    val objFilter: ObjectId? = when (objKey) {
-        BEB -> ObjectId.BEBELYA
-        AZI -> ObjectId.AZINA
-        else -> null
-    }
+    val schedule: Schedule = remember(overrides, catalog) { repo.buildSchedule(overrides, catalog) }
+    var monthIdx by rememberSaveable { mutableStateOf(currentMonthIndex()) }
+    var personFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var calendarMode by rememberSaveable { mutableStateOf(false) }
+    var dialog by remember { mutableStateOf<Dlg?>(null) }
+    var pinError by remember { mutableStateOf(false) }
+    var todayTick by remember { mutableIntStateOf(0) }
+    val listState = rememberLazyListState()
+    val notesByDate = remember(myNotes) { myNotes.associate { it.date to it.text } }
+    val month = MONTHS[monthIdx]
+    val objFilter: ObjectId? = catalog.firstOrNull { it.id == objKey }
     val people: List<Employee> = when (objFilter) {
         ObjectId.BEBELYA -> listOf(Employee.DENIS_SH, Employee.LYUDMILA_I)
         ObjectId.AZINA -> listOf(Employee.DENIS_V, Employee.ALEXANDRA_SH)
         else -> Employee.entries.toList()
     }
 
-    val schedule = remember(overrides) { repo.buildSchedule(overrides) }
-    var monthIdx by rememberSaveable { mutableStateOf(currentMonthIndex()) }
-    var personFilter by rememberSaveable { mutableStateOf<String?>(null) }
-    var dialog by remember { mutableStateOf<Dlg?>(null) }
-    var pinError by remember { mutableStateOf(false) }
-    val notesByDate = remember(myNotes) { myNotes.associate { it.date to it.text } }
-    val month = MONTHS[monthIdx]
+    fun visibleShifts(date: LocalDate): List<Shift> =
+        schedule.shiftsOn(date).filter { s ->
+            (objFilter == null || s.objectId == objFilter) &&
+                (personFilter == null || s.employee.name == personFilter)
+        }
+
+    val days: List<LocalDate> = (1..month.lengthOfMonth())
+        .map { month.atDay(it) }
+        .filter { personFilter == null || visibleShifts(it).isNotEmpty() }
+
+    LaunchedEffect(todayTick) {
+        if (todayTick > 0) {
+            val idx = days.indexOf(LocalDate.now())
+            if (idx >= 0) listState.animateScrollToItem(idx)
+        }
+    }
+
+    fun submitPin(pin: String) {
+        if (pin.length != 4) {
+            pinError = true
+            return
+        }
+        scope.launch {
+            val ok = repo.tryAdminLogin(pin)
+            pinError = !ok
+            if (ok) {
+                dialog = null
+            }
+        }
+    }
+
+    when (val d = dialog) {
+        null -> Unit
+        is Dlg.Note -> NoteDialog(
+            date = d.date,
+            initial = notesByDate[d.date.toString()].orEmpty(),
+            onDismiss = { dialog = null },
+            onSave = { text ->
+                dialog = null
+                scope.launch { repo.saveNote(d.date, text) }
+            }
+        )
+        is Dlg.Override -> OverrideDialog(
+            date = d.date,
+            obj = d.obj,
+            people = Employee.entries.toList(),
+            onDismiss = { dialog = null },
+            onPick = { e ->
+                dialog = null
+                scope.launch { repo.setOverride(d.date, d.obj, e) }
+            },
+            onReset = {
+                dialog = null
+                scope.launch { repo.resetOverride(d.date, d.obj) }
+            }
+        )
+        is Dlg.AddShift -> AlertDialog(
+            onDismissRequest = { dialog = null },
+            title = { Text("Назначить смену · " + d.date.format(DATE_FMT)) },
+            text = {
+                Column {
+                    catalog.forEach { o ->
+                        TextButton(
+                            onClick = { dialog = Dlg.Override(d.date, o) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text(o.title) }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { dialog = null }) { Text("Закрыть") } }
+        )
+        is Dlg.Day -> AlertDialog(
+            onDismissRequest = { dialog = null },
+            title = { Text(d.date.format(DATE_FMT)) },
+            text = {
+                DayCard(
+                    date = d.date,
+                    shifts = visibleShifts(d.date),
+                    isAdmin = isAdmin,
+                    me = me,
+                    note = notesByDate[d.date.toString()],
+                    onEditShift = { o -> dialog = Dlg.Override(d.date, o) },
+                    onEditNote = { dialog = Dlg.Note(d.date) },
+                    onAddShift = { dialog = Dlg.AddShift(d.date) }
+                )
+            },
+            confirmButton = { TextButton(onClick = { dialog = null }) { Text("Закрыть") } }
+        )
+        Dlg.Pin -> PinDialog(
+            error = pinError,
+            onDismiss = {
+                dialog = null
+                pinError = false
+            },
+            onSubmit = { pin -> submitPin(pin) }
+        )
+        Dlg.AddObject -> AddObjectDialog(
+            onDismiss = { dialog = null },
+            onSave = { title ->
+                dialog = null
+                scope.launch { repo.addObject(title) }
+            }
+        )
+    }
+
+    if (objKey == null) {
+        ObjectChooser(
+            catalog = catalog,
+            isAdmin = isAdmin,
+            onPick = { key -> scope.launch { repo.setObject(key) } },
+            onAdmin = {
+                dialog = if (isAdmin) null else Dlg.Pin
+                if (isAdmin) repo.exitAdmin()
+            },
+            onAddObject = { dialog = Dlg.AddObject }
+        )
+        return
+    }
 
     Column(modifier = Modifier.fillMaxSize().statusBarsPadding().padding(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -146,7 +278,26 @@ private fun AppScreen(repo: ScheduleRepository) {
                 fontWeight = FontWeight.SemiBold
             )
             TextButton(onClick = { if (monthIdx < MONTHS.lastIndex) monthIdx++ }) { Text("›") }
-            TextButton(onClick = { monthIdx = currentMonthIndex() }) { Text("Сегодня") }
+            TextButton(onClick = {
+                monthIdx = currentMonthIndex()
+                todayTick++
+            }) { Text("Сегодня") }
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            FilterChip(
+                selected = !calendarMode,
+                onClick = { calendarMode = false },
+                label = { Text("Список") }
+            )
+            FilterChip(
+                selected = calendarMode,
+                onClick = { calendarMode = true },
+                label = { Text("Месяц") }
+            )
         }
 
         Row(
@@ -184,84 +335,44 @@ private fun AppScreen(repo: ScheduleRepository) {
             }
         }
 
-        LazyColumn(modifier = Modifier.weight(1f)) {
-            items(count = month.lengthOfMonth()) { index ->
-                val date = month.atDay(index + 1)
-                val shifts = schedule.shiftsOn(date).filter { s ->
-                    (objFilter == null || s.objectId == objFilter) &&
-                        (personFilter == null || s.employee.name == personFilter)
-                }
-                if (shifts.isEmpty() && personFilter != null) return@items
-                DayCard(
-                    date = date,
-                    shifts = shifts,
-                    isAdmin = isAdmin,
-                    me = me,
-                    note = notesByDate[date.toString()],
-                    onEditShift = { obj -> dialog = Dlg.Override(date, obj) },
-                    onEditNote = { dialog = Dlg.Note(date) }
+        if (calendarMode) {
+            Column(modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                CalendarGrid(
+                    month = month,
+                    today = LocalDate.now(),
+                    shiftsOf = { d -> visibleShifts(d) },
+                    onDay = { d -> dialog = Dlg.Day(d) }
                 )
+                StatsBlock(people, schedule, month, objFilter)
             }
-            item {
-                Column(modifier = Modifier.padding(top = 12.dp)) {
-                    Text("Смены за месяц", fontWeight = FontWeight.Bold)
-                    people.forEach { e ->
-                        val count = schedule.countShifts(
-                            e, month.atDay(1), month.atEndOfMonth(), objFilter
-                        )
-                        Text("${e.title}: $count")
-                    }
+        } else {
+            LazyColumn(state = listState, modifier = Modifier.weight(1f)) {
+                items(days) { date ->
+                    DayCard(
+                        date = date,
+                        shifts = visibleShifts(date),
+                        isAdmin = isAdmin,
+                        me = me,
+                        note = notesByDate[date.toString()],
+                        onEditShift = { o -> dialog = Dlg.Override(date, o) },
+                        onEditNote = { dialog = Dlg.Note(date) },
+                        onAddShift = { dialog = Dlg.AddShift(date) }
+                    )
                 }
+                item { StatsBlock(people, schedule, month, objFilter) }
             }
         }
-    }
-
-    when (val d = dialog) {
-        null -> Unit
-        is Dlg.Note -> NoteDialog(
-            date = d.date,
-            initial = notesByDate[d.date.toString()].orEmpty(),
-            onDismiss = { dialog = null },
-            onSave = { text ->
-                dialog = null
-                scope.launch { repo.saveNote(d.date, text) }
-            }
-        )
-        is Dlg.Override -> OverrideDialog(
-            date = d.date,
-            obj = d.obj,
-            people = Employee.entries.toList(),
-            onDismiss = { dialog = null },
-            onPick = { e ->
-                dialog = null
-                scope.launch { repo.setOverride(d.date, d.obj, e) }
-            },
-            onReset = {
-                dialog = null
-                scope.launch { repo.resetOverride(d.date, d.obj) }
-            }
-        )
-        Dlg.Pin -> PinDialog(
-            error = pinError,
-            onDismiss = {
-                dialog = null
-                pinError = false
-            },
-            onSubmit = { pin ->
-                scope.launch {
-                    val ok = repo.tryAdminLogin(pin)
-                    pinError = !ok
-                    if (ok) {
-                        dialog = null
-                    }
-                }
-            }
-        )
     }
 }
 
 @Composable
-private fun ObjectChooser(onPick: (String) -> Unit) {
+private fun ObjectChooser(
+    catalog: List<ObjectId>,
+    isAdmin: Boolean,
+    onPick: (String) -> Unit,
+    onAdmin: () -> Unit,
+    onAddObject: () -> Unit
+) {
     Column(
         modifier = Modifier.fillMaxSize().statusBarsPadding().padding(24.dp),
         verticalArrangement = Arrangement.Center,
@@ -269,15 +380,118 @@ private fun ObjectChooser(onPick: (String) -> Unit) {
     ) {
         Text("Выберите объект", style = MaterialTheme.typography.titleLarge)
         Spacer(Modifier.height(16.dp))
-        listOf(
-            BEB to "Бебеля 136",
-            AZI to "Азина 55",
-            ALL to "Все объекты"
-        ).forEach { (key, title) ->
+        catalog.forEach { o ->
             Button(
-                onClick = { onPick(key) },
+                onClick = { onPick(o.id) },
                 modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
-            ) { Text(title) }
+            ) { Text(o.title) }
+        }
+        Button(
+            onClick = { onPick(ALL) },
+            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
+        ) { Text("Все объекты") }
+        Spacer(Modifier.height(16.dp))
+        if (isAdmin) {
+            OutlinedButton(onClick = onAddObject, modifier = Modifier.fillMaxWidth()) {
+                Text("+ Добавить объект")
+            }
+            TextButton(onClick = onAdmin) { Text("Выйти из админа") }
+        } else {
+            TextButton(onClick = onAdmin) { Text("🔒 Админ") }
+        }
+    }
+}
+
+@Composable
+private fun CalendarGrid(
+    month: YearMonth,
+    today: LocalDate,
+    shiftsOf: (LocalDate) -> List<Shift>,
+    onDay: (LocalDate) -> Unit
+) {
+    val lead = month.atDay(1).dayOfWeek.value - 1
+    val count = month.lengthOfMonth()
+    val rows = (lead + count + 6) / 7
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(modifier = Modifier.fillMaxWidth()) {
+            WEEK_HEAD.forEach { w ->
+                Text(
+                    text = w,
+                    modifier = Modifier.weight(1f),
+                    textAlign = TextAlign.Center,
+                    style = MaterialTheme.typography.labelMedium
+                )
+            }
+        }
+        for (r in 0 until rows) {
+            Row(modifier = Modifier.fillMaxWidth()) {
+                for (c in 0 until 7) {
+                    val idx = r * 7 + c - lead
+                    if (idx in 0 until count) {
+                        val date = month.atDay(idx + 1)
+                        DayCell(
+                            date = date,
+                            shifts = shiftsOf(date),
+                            isToday = date == today,
+                            modifier = Modifier.weight(1f),
+                            onClick = { onDay(date) }
+                        )
+                    } else {
+                        Spacer(Modifier.weight(1f).height(78.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DayCell(
+    date: LocalDate,
+    shifts: List<Shift>,
+    isToday: Boolean,
+    modifier: Modifier,
+    onClick: () -> Unit
+) {
+    val isOff = date in PUBLIC_DAYS_OFF
+    val bg = when {
+        isToday -> MaterialTheme.colorScheme.primaryContainer
+        date.dayOfWeek.value >= 6 -> MaterialTheme.colorScheme.surfaceVariant
+        else -> MaterialTheme.colorScheme.surface
+    }
+    Column(
+        modifier = modifier
+            .height(78.dp)
+            .padding(2.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(bg)
+            .clickable(onClick = onClick)
+            .padding(4.dp)
+    ) {
+        Text(
+            text = date.dayOfMonth.toString(),
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Bold,
+            color = if (isOff) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+        )
+        shifts.forEach { s ->
+            Text(
+                text = short(s.employee) + (if (s.note != null) "*" else ""),
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun StatsBlock(people: List<Employee>, schedule: Schedule, month: YearMonth, obj: ObjectId?) {
+    Column(modifier = Modifier.padding(top = 12.dp)) {
+        Text("Смены за месяц", fontWeight = FontWeight.Bold)
+        people.forEach { e ->
+            val count = schedule.countShifts(e, month.atDay(1), month.atEndOfMonth(), obj)
+            Text("${e.title}: $count")
         }
     }
 }
@@ -290,7 +504,8 @@ private fun DayCard(
     me: Employee?,
     note: String?,
     onEditShift: (ObjectId) -> Unit,
-    onEditNote: () -> Unit
+    onEditNote: () -> Unit,
+    onAddShift: () -> Unit
 ) {
     Card(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         Column(modifier = Modifier.padding(12.dp)) {
@@ -312,6 +527,9 @@ private fun DayCard(
                         TextButton(onClick = { onEditShift(s.objectId) }) { Text("Изменить") }
                     }
                 }
+            }
+            if (isAdmin) {
+                TextButton(onClick = onAddShift) { Text("+ Назначить смену") }
             }
             if (me != null) {
                 if (note != null) {
@@ -373,6 +591,27 @@ private fun OverrideDialog(
             }
         },
         confirmButton = { TextButton(onClick = onReset) { Text("Сбросить") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
+    )
+}
+
+@Composable
+private fun AddObjectDialog(onDismiss: () -> Unit, onSave: (String) -> Unit) {
+    var name by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Новый объект") },
+        text = {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                singleLine = true,
+                label = { Text("Название") }
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { if (name.isNotBlank()) onSave(name) }) { Text("Добавить") }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
     )
 }

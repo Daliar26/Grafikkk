@@ -11,11 +11,13 @@ class Schedule(overrideShifts: List<Shift>) {
     private val overrides: Map<Pair<LocalDate, ObjectId>, List<Shift>> =
         overrideShifts.groupBy { it.date to it.objectId }
 
-    fun shiftsOn(date: LocalDate): List<Shift> =
-        ObjectId.entries.flatMap { obj ->
+    fun shiftsOn(date: LocalDate): List<Shift> {
+        val objects = (ObjectId.BASE + overrides.keys.map { it.second }).distinct()
+        return objects.flatMap { obj ->
             overrides[date to obj]
                 ?: BaseRules.baseShifts(date).filter { it.objectId == obj }
         }
+    }
 
     fun shiftsFor(employee: Employee, date: LocalDate, obj: ObjectId? = null): List<Shift> =
         shiftsOn(date).filter { it.employee == employee && (obj == null || it.objectId == obj) }

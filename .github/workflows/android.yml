@@ -20,10 +20,30 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Android SDK packages
+        run: |
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          echo "SDK=$SDK"
+          SDKMANAGER="$(find "$SDK/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -1)"
+          [ -z "$SDKMANAGER" ] && SDKMANAGER="$(command -v sdkmanager || true)"
+          echo "sdkmanager=$SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "platform-tools" 2>&1 | tail -5
+
       - name: Unit tests and debug APK
-        run: gradle :schedule-core:test :app:assembleDebug --no-daemon --stacktrace
+        run: |
+          set +e
+          gradle :schedule-core:test :app:assembleDebug --no-daemon --stacktrace > build.log 2>&1
+          code=$?
+          echo "gradle exit code: $code"
+          grep -nE "^e: |error:|What went wrong|FAILED|Exception|Could not|Failed to|Caused by" build.log | head -40 | while IFS= read -r line; do
+            echo "::error::$(echo "$line" | cut -c1-900)"
+          done
+          tail -40 build.log
+          exit $code
 
       - name: Upload debug APK
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: pvz-debug-apk

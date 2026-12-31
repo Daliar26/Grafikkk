@@ -26,6 +26,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -100,6 +104,7 @@ private sealed interface Dlg {
     data class Day(val date: LocalDate) : Dlg
     data object Pin : Dlg
     data object AddObject : Dlg
+    data class Pick(val start: Boolean) : Dlg
 }
 
 private fun currentMonthIndex(): Int =
@@ -110,6 +115,12 @@ private fun short(e: Employee): String {
     val p = e.title.split(" ")
     return if (p.size >= 2) "${p[0].first()}.${p[1]}" else e.title
 }
+
+private const val MODE_LIST = 0
+private const val MODE_MONTH = 1
+private const val MODE_PERIOD = 2
+private const val PERIOD_DAYS = 14
+private val PERIOD_FMT = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.forLanguageTag("ru"))
 
 @Composable
 private fun AppScreen(repo: ScheduleRepository) {
@@ -123,14 +134,20 @@ private fun AppScreen(repo: ScheduleRepository) {
 
     val schedule: Schedule = remember(overrides, catalog) { repo.buildSchedule(overrides, catalog) }
     var monthIdx by rememberSaveable { mutableStateOf(currentMonthIndex()) }
+    var viewMode by rememberSaveable { mutableStateOf(MODE_LIST) }
+    var fromEpoch by rememberSaveable { mutableStateOf(LocalDate.now().toEpochDay()) }
+    var toEpoch by rememberSaveable {
+        mutableStateOf(LocalDate.now().plusDays(PERIOD_DAYS.toLong()).toEpochDay())
+    }
     var personFilter by rememberSaveable { mutableStateOf<String?>(null) }
-    var calendarMode by rememberSaveable { mutableStateOf(false) }
     var dialog by remember { mutableStateOf<Dlg?>(null) }
     var pinError by remember { mutableStateOf(false) }
     var todayTick by remember { mutableIntStateOf(0) }
     val listState = rememberLazyListState()
     val notesByDate = remember(myNotes) { myNotes.associate { it.date to it.text } }
     val month = MONTHS[monthIdx]
+    val periodFrom = LocalDate.ofEpochDay(fromEpoch)
+    val periodTo = LocalDate.ofEpochDay(toEpoch)
     val objFilter: ObjectId? = catalog.firstOrNull { it.id == objKey }
     val people: List<Employee> = when (objFilter) {
         ObjectId.BEBELYA -> listOf(Employee.DENIS_SH, Employee.LYUDMILA_I)
@@ -144,13 +161,23 @@ private fun AppScreen(repo: ScheduleRepository) {
                 (personFilter == null || s.employee.name == personFilter)
         }
 
-    val days: List<LocalDate> = (1..month.lengthOfMonth())
-        .map { month.atDay(it) }
-        .filter { personFilter == null || visibleShifts(it).isNotEmpty() }
+    val listDays: List<LocalDate> = if (viewMode == MODE_PERIOD) {
+        generateSequence(periodFrom) { it.plusDays(1) }
+            .takeWhile { !it.isAfter(periodTo) }
+            .take(400)
+            .filter { personFilter == null || visibleShifts(it).isNotEmpty() }
+            .toList()
+    } else {
+        (1..month.lengthOfMonth())
+            .map { month.atDay(it) }
+            .filter { personFilter == null || visibleShifts(it).isNotEmpty() }
+    }
+    val statsFrom = if (viewMode == MODE_PERIOD) periodFrom else month.atDay(1)
+    val statsTo = if (viewMode == MODE_PERIOD) periodTo else month.atEndOfMonth()
 
     LaunchedEffect(todayTick) {
         if (todayTick > 0) {
-            val idx = days.indexOf(LocalDate.now())
+            val idx = listDays.indexOf(LocalDate.now())
             if (idx >= 0) listState.animateScrollToItem(idx)
         }
     }
@@ -166,6 +193,16 @@ private fun AppScreen(repo: ScheduleRepository) {
             if (ok) {
                 dialog = null
             }
+        }
+    }
+
+    fun applyPick(start: Boolean, picked: LocalDate) {
+        if (start) {
+            fromEpoch = picked.toEpochDay()
+            if (periodTo.isBefore(picked)) toEpoch = picked.toEpochDay()
+        } else {
+            toEpoch = picked.toEpochDay()
+            if (periodFrom.isAfter(picked)) fromEpoch = picked.toEpochDay()
         }
     }
 
@@ -226,6 +263,14 @@ private fun AppScreen(repo: ScheduleRepository) {
             },
             confirmButton = { TextButton(onClick = { dialog = null }) { Text("Закрыть") } }
         )
+        is Dlg.Pick -> DatePickDialog(
+            initial = if (d.start) periodFrom else periodTo,
+            onDismiss = { dialog = null },
+            onPick = { picked ->
+                dialog = null
+                applyPick(d.start, picked)
+            }
+        )
         Dlg.Pin -> PinDialog(
             error = pinError,
             onDismiss = {
@@ -269,19 +314,37 @@ private fun AppScreen(repo: ScheduleRepository) {
             }
         }
 
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { if (monthIdx > 0) monthIdx-- }) { Text("‹") }
-            Text(
-                text = month.format(MONTH_FMT).replaceFirstChar { it.uppercase() },
-                modifier = Modifier.weight(1f),
-                textAlign = TextAlign.Center,
-                fontWeight = FontWeight.SemiBold
-            )
-            TextButton(onClick = { if (monthIdx < MONTHS.lastIndex) monthIdx++ }) { Text("›") }
-            TextButton(onClick = {
-                monthIdx = currentMonthIndex()
-                todayTick++
-            }) { Text("Сегодня") }
+        if (viewMode == MODE_PERIOD) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { dialog = Dlg.Pick(true) }) {
+                    Text("с " + periodFrom.format(PERIOD_FMT))
+                }
+                Text("—")
+                TextButton(onClick = { dialog = Dlg.Pick(false) }) {
+                    Text("по " + periodTo.format(PERIOD_FMT))
+                }
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = {
+                    todayTick++
+                    fromEpoch = LocalDate.now().toEpochDay()
+                    toEpoch = LocalDate.now().plusDays(PERIOD_DAYS.toLong()).toEpochDay()
+                }) { Text("Сегодня") }
+            }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { if (monthIdx > 0) monthIdx-- }) { Text("‹") }
+                Text(
+                    text = month.format(MONTH_FMT).replaceFirstChar { it.uppercase() },
+                    modifier = Modifier.weight(1f),
+                    textAlign = TextAlign.Center,
+                    fontWeight = FontWeight.SemiBold
+                )
+                TextButton(onClick = { if (monthIdx < MONTHS.lastIndex) monthIdx++ }) { Text("›") }
+                TextButton(onClick = {
+                    monthIdx = currentMonthIndex()
+                    todayTick++
+                }) { Text("Сегодня") }
+            }
         }
 
         Row(
@@ -289,14 +352,19 @@ private fun AppScreen(repo: ScheduleRepository) {
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             FilterChip(
-                selected = !calendarMode,
-                onClick = { calendarMode = false },
+                selected = viewMode == MODE_LIST,
+                onClick = { viewMode = MODE_LIST },
                 label = { Text("Список") }
             )
             FilterChip(
-                selected = calendarMode,
-                onClick = { calendarMode = true },
+                selected = viewMode == MODE_MONTH,
+                onClick = { viewMode = MODE_MONTH },
                 label = { Text("Месяц") }
+            )
+            FilterChip(
+                selected = viewMode == MODE_PERIOD,
+                onClick = { viewMode = MODE_PERIOD },
+                label = { Text("Период") }
             )
         }
 
@@ -335,7 +403,7 @@ private fun AppScreen(repo: ScheduleRepository) {
             }
         }
 
-        if (calendarMode) {
+        if (viewMode == MODE_MONTH) {
             Column(modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                 CalendarGrid(
                     month = month,
@@ -343,11 +411,11 @@ private fun AppScreen(repo: ScheduleRepository) {
                     shiftsOf = { d -> visibleShifts(d) },
                     onDay = { d -> dialog = Dlg.Day(d) }
                 )
-                StatsBlock(people, schedule, month, objFilter)
+                StatsBlock(people, schedule, statsFrom, statsTo, objFilter)
             }
         } else {
             LazyColumn(state = listState, modifier = Modifier.weight(1f)) {
-                items(days) { date ->
+                items(listDays) { date ->
                     DayCard(
                         date = date,
                         shifts = visibleShifts(date),
@@ -359,7 +427,7 @@ private fun AppScreen(repo: ScheduleRepository) {
                         onAddShift = { dialog = Dlg.AddShift(date) }
                     )
                 }
-                item { StatsBlock(people, schedule, month, objFilter) }
+                item { StatsBlock(people, schedule, statsFrom, statsTo, objFilter) }
             }
         }
     }
@@ -486,12 +554,17 @@ private fun DayCell(
 }
 
 @Composable
-private fun StatsBlock(people: List<Employee>, schedule: Schedule, month: YearMonth, obj: ObjectId?) {
+private fun StatsBlock(
+    people: List<Employee>,
+    schedule: Schedule,
+    from: LocalDate,
+    to: LocalDate,
+    obj: ObjectId?
+) {
     Column(modifier = Modifier.padding(top = 12.dp)) {
-        Text("Смены за месяц", fontWeight = FontWeight.Bold)
+        Text("Смены за период", fontWeight = FontWeight.Bold)
         people.forEach { e ->
-            val count = schedule.countShifts(e, month.atDay(1), month.atEndOfMonth(), obj)
-            Text("${e.title}: $count")
+            Text("${e.title}: ${schedule.countShifts(e, from, to, obj)}")
         }
     }
 }
@@ -614,6 +687,24 @@ private fun AddObjectDialog(onDismiss: () -> Unit, onSave: (String) -> Unit) {
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
     )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DatePickDialog(initial: LocalDate, onDismiss: () -> Unit, onPick: (LocalDate) -> Unit) {
+    val state = rememberDatePickerState(initialSelectedDateMillis = initial.toEpochDay() * 86_400_000L)
+    DatePickerDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            TextButton(onClick = {
+                val millis = state.selectedDateMillis
+                if (millis != null) onPick(LocalDate.ofEpochDay(millis / 86_400_000L))
+            }) { Text("Выбрать") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
+    ) {
+        DatePicker(state = state)
+    }
 }
 
 @Composable

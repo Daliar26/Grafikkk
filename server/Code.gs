@@ -118,6 +118,26 @@ function seed() {
   }
 }
 
+/** Дописывает базовые смены на февраль и март 2027 по тем же правилам. Существующие строки не трогает. */
+function extend() {
+  const sh = sheet(SHIFTS);
+  const existing = new Set(readSheet(SHIFTS).map(r => r.date + '|' + r.objectId));
+  const anchor = Date.UTC(2026, 11, 30);
+  const day = 86400000;
+  const out = [];
+  for (let t = Date.UTC(2027, 1, 1); t <= Date.UTC(2027, 2, 31); t += day) {
+    const ds = new Date(t).toISOString().slice(0, 10);
+    const block = Math.floor((t - anchor) / day / 2);
+    const beb = (((block % 2) + 2) % 2 === 0) ? 'Людмила И' : 'Денис Ш';
+    const dow = new Date(t).getUTCDay(); // 0 — вс, 3 — ср
+    const azi = (dow === 0 || dow === 3) ? 'Александра Ш' : 'Денис В';
+    if (!existing.has(ds + '|beb')) out.push([ds, 'beb', beb, '', 'extend']);
+    if (!existing.has(ds + '|azi')) out.push([ds, 'azi', azi, '', 'extend']);
+  }
+  if (out.length) sh.getRange(sh.getLastRow() + 1, 1, out.length, 5).setValues(out);
+  return out.length;
+}
+
 function findRow(sh, date, objectId) {
   const data = sh.getDataRange().getValues();
   for (let i = 1; i < data.length; i++) {

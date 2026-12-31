@@ -2,6 +2,7 @@ package pvz.app.data
 
 import android.content.Context
 import androidx.datastore.preferences.core.edit
+import androidx.glance.appwidget.updateAll
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import java.security.SecureRandom
